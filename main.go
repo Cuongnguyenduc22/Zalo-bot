@@ -550,6 +550,7 @@ func main() {
 
 	forceHours := flag.Bool("force-hours", false, "Force trading hours to true for testing")
 	webPort := flag.String("web-port", cfg.WebPort, "Web dashboard port (empty disables the dashboard)")
+	startupNotice := flag.Bool("startup-notice", false, "Send the Zalo startup notice for a deliberate manual start")
 	flag.Parse()
 
 	if *forceHours {
@@ -595,7 +596,7 @@ func main() {
 		sysLogger.Warn("ZALO", zaloErr.Error()+"; Zalo notifications disabled")
 		zalo = nil
 	}
-	if zalo != nil && cfg.Zalo.Enabled {
+	if *startupNotice && zalo != nil && cfg.Zalo.Enabled {
 		go zalo.SendStartupNotice(time.Now())
 	}
 	alertCfg := alerts.Config{
