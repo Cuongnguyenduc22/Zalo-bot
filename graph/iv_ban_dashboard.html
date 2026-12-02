@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="refresh" content="30">
+<title>IV Ban Trung Binh Theo Ngay - Tung Ma</title>
+<style>
+  body { font-family: Arial, sans-serif; margin: 0; padding: 20px; background: #f7f8fa; color: #222; }
+  h1 { font-size: 20px; color: #1F4E78; margin-bottom: 4px; }
+  .sub { color: #666; font-size: 13px; margin-bottom: 16px; }
+  .controls { display: flex; gap: 12px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
+  input[type=text] { padding: 6px 10px; width: 260px; border: 1px solid #ccc; border-radius: 4px; }
+  select { padding: 6px; border-radius: 4px; border: 1px solid #ccc; min-width: 160px; height: 120px; }
+  .card { background: #fff; border-radius: 8px; padding: 16px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); margin-bottom: 16px; }
+  svg { width: 100%; height: 420px; }
+  .legend { display:flex; gap:14px; flex-wrap:wrap; font-size:12px; margin-top:8px; }
+  .legend span { display:inline-flex; align-items:center; gap:5px; }
+  .swatch { width:12px; height:12px; display:inline-block; border-radius:2px; }
+  .hint { color:#888; font-size:12px; }
+  table { border-collapse: collapse; font-size: 12px; width: 100%; }
+  th, td { border-bottom: 1px solid #eee; padding: 5px 8px; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  th { background: #1F4E78; color: #fff; position: sticky; top: 0; }
+  .tablewrap { max-height: 320px; overflow-y: auto; }
+</style>
+</head>
+<body>
+  <h1>IV Ban Trung Binh Theo Ngay - Chon Ma De So Sanh</h1>
+  <div class="sub">Trang tu dong tai lai moi 30 giay. Cap nhat luc: 10:40:29 03/07/2026. Nguon: mm_patterns_board.csv + board_iv_ticks.csv</div>
+
+  <div class="card">
+    <div class="controls">
+      <input type="text" id="search" placeholder="Tim ma (vd CACB2511)...">
+      <select id="symbolList" multiple></select>
+      <span class="hint">Giu Ctrl (Cmd tren Mac) de chon nhieu ma cung luc. Mac dinh dang chon 5 ma co IV ban cao nhat.</span>
+    </div>
+    <svg id="chart" viewBox="0 0 1000 420" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div class="legend" id="legend"></div>
+  </div>
+
+  <div class="card">
+    <div class="hint" style="margin-bottom:8px;">Bang du lieu ngay gan nhat, sap giam dan theo IV ban trung binh</div>
+    <div class="tablewrap">
+      <table id="latestTable">
+        <thead><tr><th>Ma</th><th>IV Ban TB (%)</th><th>Khoi luong Ban</th><th>So lan khop</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+
+<script>
+const DATA = {"dates":["2026-07-01","2026-07-03"],"series":{"CACB2511":{"iv":[35.6762,34.3322],"vol":[23300,6900]},"CACB2514":{"iv":[42.4079,42.3009],"vol":[121700,291000]},"CACB2515":{"iv":[49.1600,49.0100],"vol":[26000,18000]},"CACB2516":{"iv":[36.6600,37.4650],"vol":[1400,200]},"CACB2517":{"iv":[36.9964,null],"vol":[31700,null]},"CACB2603":{"iv":[null,36.3000],"vol":[null,65600]},"CACB2606":{"iv":[35.2180,36.5200],"vol":[128600,400]},"CACB2610":{"iv":[57.2700,null],"vol":[900,null]},"CACB2611":{"iv":[40.5396,40.2650],"vol":[2700,200]},"CACB2612":{"iv":[null,39.1549],"vol":[null,58700]},"CACB2613":{"iv":[38.8300,38.4631],"vol":[300,64200]},"CDGC2601":{"iv":[null,127.2000],"vol":[null,100]},"CFPT2518":{"iv":[62.5706,61.1016],"vol":[36000,2500]},"CFPT2520":{"iv":[124.5800,null],"vol":[100,null]},"CFPT2528":{"iv":[52.9569,null],"vol":[6500,null]},"CFPT2529":{"iv":[56.4117,54.8386],"vol":[200600,53100]},"CFPT2533":{"iv":[57.6000,56.3263],"vol":[100,800]},"CFPT2602":{"iv":[59.6600,null],"vol":[100,null]},"CFPT2603":{"iv":[null,54.1800],"vol":[null,200]},"CFPT2606":{"iv":[null,59.8800],"vol":[null,600]},"CFPT2610":{"iv":[47.0978,44.3507],"vol":[91000,20800]},"CFPT2615":{"iv":[null,51.7150],"vol":[null,4000]},"CFPT2616":{"iv":[61.7800,null],"vol":[9800,null]},"CFPT2618":{"iv":[51.0122,49.1472],"vol":[5100,40400]},"CFPT2619":{"iv":[53.5200,50.0939],"vol":[300,43400]},"CFPT2620":{"iv":[49.1452,49.2706],"vol":[165900,39900]},"CHDB2508":{"iv":[null,52.8664],"vol":[null,84100]},"CHDB2509":{"iv":[null,64.4818],"vol":[null,242900]},"CHDB2602":{"iv":[null,45.7681],"vol":[null,4800]},"CHDB2603":{"iv":[null,63.0217],"vol":[null,1200]},"CHDB2604":{"iv":[43.7037,null],"vol":[800,null]},"CHDB2605":{"iv":[44.0600,44.6136],"vol":[200,33100]},"CHPG2532":{"iv":[60.3200,62.2200],"vol":[28100,56200]},"CHPG2538":{"iv":[49.8122,null],"vol":[138100,null]},"CHPG2539":{"iv":[null,54.8673],"vol":[null,60000]},"CHPG2602":{"iv":[46.6900,null],"vol":[1500,null]},"CHPG2603":{"iv":[45.8662,46.5963],"vol":[46600,52000]},"CHPG2604":{"iv":[43.1430,43.9249],"vol":[40000,5300]},"CHPG2607":{"iv":[38.3749,null],"vol":[79100,null]},"CHPG2612":{"iv":[58.7040,null],"vol":[500,null]},"CHPG2614":{"iv":[41.5000,40.4067],"vol":[400,300]},"CHPG2616":{"iv":[49.3020,48.5800],"vol":[1000,8000]},"CHPG2622":{"iv":[47.8900,46.0900],"vol":[100,3000]},"CHPG2623":{"iv":[45.2566,45.6900],"vol":[15500,46600]},"CHPG2624":{"iv":[45.7000,44.0800],"vol":[600,100]},"CLPB2603":{"iv":[50.8200,51.0114],"vol":[10000,24800]},"CLPB2604":{"iv":[51.0700,50.8789],"vol":[400,9100]},"CLPB2605":{"iv":[53.4700,51.7606],"vol":[57000,5000]},"CLPB2606":{"iv":[60.5722,56.6867],"vol":[6000,6000]},"CMBB2520":{"iv":[null,49.6700],"vol":[null,1000]},"CMBB2521":{"iv":[60.2500,null],"vol":[150000,null]},"CMBB2522":{"iv":[53.7400,50.9450],"vol":[1300,1000]},"CMBB2602":{"iv":[null,38.0467],"vol":[null,300]},"CMBB2603":{"iv":[null,38.8160],"vol":[null,21500]},"CMBB2605":{"iv":[43.2300,39.3515],"vol":[400,82000]},"CMBB2607":{"iv":[35.3000,35.8091],"vol":[100000,166100]},"CMBB2609":{"iv":[44.4934,null],"vol":[19800,null]},"CMBB2611":{"iv":[41.4850,41.4910],"vol":[1200,65300]},"CMBB2612":{"iv":[39.3646,40.4898],"vol":[56900,39300]},"CMBB2613":{"iv":[39.8400,39.4767],"vol":[1900,38400]},"CMSN2522":{"iv":[67.7600,null],"vol":[100,null]},"CMSN2608":{"iv":[56.2000,55.6700],"vol":[300,200]},"CMSN2610":{"iv":[40.5400,40.1468],"vol":[5500,32400]},"CMSN2611":{"iv":[51.1800,51.4900],"vol":[300,200]},"CMSN2612":{"iv":[51.3495,50.8902],"vol":[11700,292400]},"CMSN2613":{"iv":[54.8600,55.2000],"vol":[3000,400]},"CMSN2615":{"iv":[50.0500,null],"vol":[100,null]},"CMSN2616":{"iv":[45.5898,45.3068],"vol":[8600,82600]},"CMSN2617":{"iv":[44.7600,45.2400],"vol":[300,35900]},"CMSN2618":{"iv":[44.9200,45.0274],"vol":[100,36300]},"CMWG2525":{"iv":[52.6900,52.4812],"vol":[500,17700]},"CMWG2526":{"iv":[54.5900,null],"vol":[9000,null]},"CMWG2604":{"iv":[null,46.0177],"vol":[null,7700]},"CMWG2607":{"iv":[56.4100,56.4999],"vol":[10000,144000]},"CMWG2611":{"iv":[null,59.9500],"vol":[null,3000]},"CMWG2612":{"iv":[null,56.5400],"vol":[null,1000]},"CMWG2613":{"iv":[54.3131,51.3989],"vol":[62900,11200]},"CMWG2614":{"iv":[50.6100,51.0320],"vol":[100,1000]},"CMWG2615":{"iv":[50.3700,50.2202],"vol":[100,42900]},"CSHB2605":{"iv":[74.0100,70.7583],"vol":[10000,6900]},"CSHB2607":{"iv":[null,60.5400],"vol":[null,2800]},"CSHB2608":{"iv":[null,60.6229],"vol":[null,45800]},"CSSB2603":{"iv":[null,56.0250],"vol":[null,200]},"CSSB2606":{"iv":[50.3000,46.3700],"vol":[100,200]},"CSSB2607":{"iv":[55.7900,null],"vol":[100,null]},"CSTB2532":{"iv":[null,48.7164],"vol":[null,77400]},"CSTB2533":{"iv":[null,51.7000],"vol":[null,400]},"CSTB2536":{"iv":[51.9000,null],"vol":[100,null]},"CSTB2537":{"iv":[null,53.8607],"vol":[null,4500]},"CSTB2604":{"iv":[36.7633,41.6776],"vol":[600,47000]},"CSTB2606":{"iv":[null,47.0968],"vol":[null,34500]},"CSTB2609":{"iv":[null,44.5100],"vol":[null,1000]},"CSTB2610":{"iv":[null,50.2100],"vol":[null,1000]},"CSTB2611":{"iv":[null,49.1800],"vol":[null,1000]},"CSTB2613":{"iv":[null,41.6350],"vol":[null,4000]},"CSTB2616":{"iv":[54.8300,55.3660],"vol":[300,500]},"CSTB2617":{"iv":[54.5000,55.0400],"vol":[1100,300]},"CSTB2618":{"iv":[null,54.1125],"vol":[null,400]},"CTCB2520":{"iv":[null,53.2400],"vol":[null,12000]},"CTCB2523":{"iv":[47.2900,47.9300],"vol":[100,1000]},"CTCB2601":{"iv":[44.2300,41.1319],"vol":[900,292900]},"CTCB2603":{"iv":[35.1404,null],"vol":[31400,null]},"CTCB2606":{"iv":[null,40.1375],"vol":[null,1600]},"CTCB2607":{"iv":[57.3800,null],"vol":[100,null]},"CTCB2608":{"iv":[45.6000,41.7269],"vol":[4000,19600]},"CTCB2609":{"iv":[44.6982,41.0658],"vol":[1700,7100]},"CTCB2610":{"iv":[43.9200,40.9252],"vol":[39600,14200]},"CTPB2602":{"iv":[47.0800,null],"vol":[300,null]},"CTPB2603":{"iv":[null,52.2850],"vol":[null,17200]},"CTPB2604":{"iv":[null,57.5650],"vol":[null,200]},"CTPB2605":{"iv":[36.8500,36.0300],"vol":[3300,16000]},"CTPB2606":{"iv":[null,58.8200],"vol":[null,200]},"CTPB2608":{"iv":[null,54.2900],"vol":[null,18800]},"CVHM2610":{"iv":[73.9800,76.5200],"vol":[1000,2000]},"CVHM2611":{"iv":[null,74.9760],"vol":[null,19100]},"CVHM2612":{"iv":[74.9500,70.8250],"vol":[100,800]},"CVHM2614":{"iv":[77.6600,80.8800],"vol":[400,13000]},"CVIB2513":{"iv":[null,56.6558],"vol":[null,1200]},"CVIB2601":{"iv":[43.3700,41.2600],"vol":[500,9900]},"CVIB2603":{"iv":[53.4612,52.9280],"vol":[24600,7500]},"CVIB2604":{"iv":[34.5433,34.2636],"vol":[212000,11000]},"CVIC2602":{"iv":[72.0300,null],"vol":[100,null]},"CVIC2603":{"iv":[74.3600,null],"vol":[1000,null]},"CVIC2604":{"iv":[71.7900,72.0587],"vol":[3000,5300]},"CVIC2605":{"iv":[null,70.3573],"vol":[null,3000]},"CVJC2601":{"iv":[58.6400,null],"vol":[100,null]},"CVJC2603":{"iv":[59.5481,60.0400],"vol":[16000,1000]},"CVJC2604":{"iv":[57.7900,null],"vol":[3000,null]},"CVNM2523":{"iv":[53.7600,52.6150],"vol":[3000,2400]},"CVNM2602":{"iv":[39.9825,36.4890],"vol":[400,33500]},"CVNM2604":{"iv":[84.6233,85.1600],"vol":[300,200]},"CVNM2605":{"iv":[34.4162,33.2227],"vol":[13600,15400]},"CVNM2606":{"iv":[null,47.8850],"vol":[null,40000]},"CVNM2608":{"iv":[null,54.5750],"vol":[null,800]},"CVNM2610":{"iv":[null,33.9727],"vol":[null,9100]},"CVNM2611":{"iv":[15.6361,32.8800],"vol":[24800,7500]},"CVNM2612":{"iv":[27.5938,32.4375],"vol":[6100,400]},"CVPB2528":{"iv":[63.2193,61.8357],"vol":[96000,55200]},"CVPB2606":{"iv":[null,49.3036],"vol":[null,2500]},"CVPB2607":{"iv":[58.6800,55.9450],"vol":[100,800]},"CVPB2608":{"iv":[37.4982,null],"vol":[136400,null]},"CVPB2609":{"iv":[null,62.7700],"vol":[null,100]},"CVPB2610":{"iv":[47.8159,45.2500],"vol":[1700,6800]},"CVPB2611":{"iv":[48.9800,46.1005],"vol":[28000,57000]},"CVRE2602":{"iv":[76.6933,null],"vol":[6000,null]},"CVRE2603":{"iv":[48.8923,49.1123],"vol":[11600,73700]},"CVRE2605":{"iv":[null,66.3400],"vol":[null,200]}}};
+const dates = DATA.dates;
+const series = DATA.series;
+const colors = ["#C00000","#1F4E78","#4CAF50","#E67E22","#9B59B6","#16A085","#D35400","#2980B9","#8E44AD","#27AE60"];
+
+const symbolSelect = document.getElementById('symbolList');
+const searchBox = document.getElementById('search');
+const allSymbols = Object.keys(series).sort();
+
+function populateSymbolList(filter) {
+  symbolSelect.innerHTML = '';
+  allSymbols.filter(s => s.toLowerCase().includes(filter.toLowerCase())).forEach(s => {
+    const opt = document.createElement('option');
+    opt.value = s; opt.textContent = s;
+    symbolSelect.appendChild(opt);
+  });
+}
+populateSymbolList('');
+
+const lastDateIdx = dates.length - 1;
+const defaultTop = allSymbols
+  .map(s => ({s, v: series[s].iv[lastDateIdx]}))
+  .filter(x => x.v !== null)
+  .sort((a,b) => b.v - a.v)
+  .slice(0,5)
+  .map(x => x.s);
+
+function selectDefaults() {
+  const saved = localStorage.getItem('ivban_selected_symbols');
+  let want = defaultTop;
+  if (saved) {
+    try {
+      const parsed = JSON.parse(saved);
+      if (Array.isArray(parsed) && parsed.length > 0) want = parsed;
+    } catch (e) {}
+  }
+  for (const opt of symbolSelect.options) {
+    if (want.includes(opt.value)) opt.selected = true;
+  }
+}
+selectDefaults();
+
+symbolSelect.addEventListener('change', () => {
+  const chosen = Array.from(symbolSelect.selectedOptions).map(o => o.value);
+  localStorage.setItem('ivban_selected_symbols', JSON.stringify(chosen));
+});
+
+searchBox.addEventListener('input', () => { populateSymbolList(searchBox.value); selectDefaults(); render(); });
+symbolSelect.addEventListener('change', render);
+
+function render() {
+  const chosen = Array.from(symbolSelect.selectedOptions).map(o => o.value);
+  const svg = document.getElementById('chart');
+  const legend = document.getElementById('legend');
+  svg.innerHTML = '';
+  legend.innerHTML = '';
+
+  const W = 1000, H = 420, padL = 60, padR = 20, padT = 20, padB = 60;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+
+  let allVals = [];
+  chosen.forEach(s => series[s].iv.forEach(v => { if (v !== null) allVals.push(v); }));
+  if (allVals.length === 0) {
+    svg.innerHTML = '<text x="20" y="40" font-size="14" fill="#999">Chon it nhat 1 ma de xem bieu do</text>';
+    return;
+  }
+  let minV = Math.min(...allVals), maxV = Math.max(...allVals);
+  if (minV === maxV) { minV -= 1; maxV += 1; }
+  const pad = (maxV - minV) * 0.15;
+  minV -= pad; maxV += pad;
+
+  const xFor = i => dates.length === 1 ? padL + plotW/2 : padL + plotW * i / (dates.length - 1);
+  const yFor = v => padT + plotH * (1 - (v - minV) / (maxV - minV));
+
+  function el(tag, attrs) {
+    const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    return e;
+  }
+
+  for (let i = 0; i <= 4; i++) {
+    const v = minV + (maxV - minV) * i / 4;
+    const y = yFor(v);
+    svg.appendChild(el('line', {x1:padL,y1:y,x2:padL+plotW,y2:y,stroke:'#eee','stroke-width':1}));
+    const t = el('text', {x:padL-8,y:y+4,'font-size':11,fill:'#555','text-anchor':'end'});
+    t.textContent = v.toFixed(1) + '%';
+    svg.appendChild(t);
+  }
+  const step = dates.length > 10 ? Math.ceil(dates.length/10) : 1;
+  dates.forEach((d,i) => {
+    if (i % step !== 0 && i !== dates.length-1) return;
+    const x = xFor(i);
+    svg.appendChild(el('line',{x1:x,y1:padT,x2:x,y2:padT+plotH,stroke:'#f2f2f2'}));
+    const t = el('text',{x:x,y:padT+plotH+16,'font-size':10,fill:'#555','text-anchor':'middle'});
+    t.textContent = d;
+    svg.appendChild(t);
+  });
+
+  chosen.forEach((s, idx) => {
+    const color = colors[idx % colors.length];
+    const pts = [];
+    series[s].iv.forEach((v,i) => { if (v !== null) pts.push([xFor(i), yFor(v)]); });
+    if (pts.length > 0) {
+      const poly = el('polyline', {points: pts.map(p=>p.join(',')).join(' '), fill:'none', stroke:color, 'stroke-width':2.5});
+      svg.appendChild(poly);
+      pts.forEach(p => svg.appendChild(el('circle',{cx:p[0],cy:p[1],r:3.5,fill:color})));
+    }
+    const legendItem = document.createElement('span');
+    legendItem.innerHTML = '<span class="swatch" style="background:'+color+'"></span>' + s;
+    legend.appendChild(legendItem);
+  });
+
+  const tbody = document.querySelector('#latestTable tbody');
+  tbody.innerHTML = '';
+  const rows = allSymbols
+    .map(s => ({s, v: series[s].iv[lastDateIdx], vol: series[s].vol[lastDateIdx]}))
+    .filter(x => x.v !== null)
+    .sort((a,b) => b.v - a.v);
+  rows.forEach(r => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = '<td>'+r.s+'</td><td>'+r.v.toFixed(2)+'</td><td>'+Math.round(r.vol).toLocaleString('vi-VN')+'</td><td></td>';
+    tbody.appendChild(tr);
+  });
+}
+render();
+</script>
+</body>
+</html>

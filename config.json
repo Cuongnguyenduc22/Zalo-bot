@@ -1,0 +1,41 @@
+{
+  "risk_free_rate": 0.06,
+  "web_port": "8086",
+  "min_mm_qty": 100000,
+  "std_multiplier": 1.0,
+  "archive_weekly": true,
+  "alerts": {
+    "enabled": true,
+    "missing_side_warning_seconds": 180,
+    "missing_side_critical_seconds": 300,
+    "spread_warning_pct": 4.8,
+    "spread_critical_pct": 5.0,
+    "spread_persist_seconds": 151,
+    "spread_recovery_pct": 4.5,
+    "market_data_stale_seconds": 151,
+    "reminder_seconds": 300,
+    "startup_grace_seconds": 30
+  },
+  "zalo": {
+    "enabled": true,
+    "token_env": "ZALO_BOT_TOKEN",
+    "chat_ids_env": "ZALO_CHAT_IDS",
+    "webhook_secret_env": "ZALO_WEBHOOK_SECRET",
+    "webhook_port": "8087"
+  },
+  "user_ref_tickers": {
+    "CACB2616": "ACB",
+    "CHDB2610": "HDB",
+    "CHPG2629": "HPG",
+    "CLPB2607": "LPB",
+    "CMWG2621": "MWG",
+    "CSHB2615": "SHB",
+    "CSTB2624": "STB",
+    "CTCB2615": "TCB",
+    "CTPB2609": "TPB",
+    "CVIB2606": "VIB",
+    "CVIC2607": "VIC",
+    "CVPB2619": "VPB",
+    "CVHM2615": "VHM"
+  }
+}
