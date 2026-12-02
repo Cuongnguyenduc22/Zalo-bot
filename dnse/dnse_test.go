@@ -374,3 +374,59 @@ func TestRetainedFlagReachesTheQuote(t *testing.T) {
 		t.Fatal("LastMessageAt must be set once a frame arrived")
 	}
 }
+
+// stockInfoFrame builds a Wrapper field 41 frame carrying only the symbol and the
+// session bounds, as DNSE republishes them each morning (no last trade).
+func stockInfoFrame(symbol string, ref, ceil, floor float64) []byte {
+	inner := pbBytes(4, []byte(symbol))
+	inner = append(inner, pbFixed64(9, ref)...)
+	inner = append(inner, pbFixed64(10, ceil)...)
+	inner = append(inner, pbFixed64(11, floor)...)
+	return pbBytes(41, inner)
+}
+
+func TestParseDNSEProtoReadsSessionBounds(t *testing.T) {
+	// Values captured live on 2026-12-02: ACB ref 19.8, ceiling 21.15, floor 18.45.
+	_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, ref, ceil, floor := ParseDNSEProto(stockInfoFrame("ACB", 19.8, 21.15, 18.45))
+	if ref != 19.8 || ceil != 21.15 || floor != 18.45 {
+		t.Fatalf("ref/ceil/floor = %v/%v/%v, want 19.8/21.15/18.45", ref, ceil, floor)
+	}
+}
+
+func TestSessionBoundsAreDeliveredAndScaledToVND(t *testing.T) {
+	broker := newStubBroker(t)
+	c := newTestClient(broker, "ACB", "CACB2615")
+	quotes := make(chan domain.Quote, 8)
+	c.OnQuote = func(_ string, q domain.Quote) { quotes <- q }
+	subscribed := make(chan struct{}, 1)
+	c.OnSubscribed = func(uint64, bool) { subscribed <- struct{}{} }
+	if err := c.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	<-subscribed
+
+	// Bounds-only frames: no last price and no quantity, so before this fix they were dropped.
+	broker.publishAll("quotes/krx/mdds/stockinfo/v1/roundlot/symbol/ACB", stockInfoFrame("ACB", 19.8, 21.15, 18.45), false)
+	// A warrant ceiling of 12.5 (12,500 VND) is above the 10 that domain.ScalePriceToVND
+	// would treat as already being VND.
+	broker.publishAll("quotes/krx/mdds/stockinfo/v1/roundlot/symbol/CACB2615", stockInfoFrame("CACB2615", 0.47, 12.5, 0.01), false)
+
+	want := map[string][3]int64{"ACB": {19800, 21150, 18450}, "CACB2615": {470, 12500, 10}}
+	for range want {
+		select {
+		case q := <-quotes:
+			w, ok := want[q.Symbol]
+			if !ok {
+				t.Fatalf("unexpected symbol %q", q.Symbol)
+			}
+			got := [3]int64{q.RefPrice.IntPart(), q.Ceiling.IntPart(), q.Floor.IntPart()}
+			if got != w || !q.LastPrice.IsZero() {
+				t.Fatalf("%s: ref/ceiling/floor = %v (last %s), want %v with no last price", q.Symbol, got, q.LastPrice, w)
+			}
+			delete(want, q.Symbol)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("bounds-only StockInfo frames were not delivered; still waiting for %v", want)
+		}
+	}
+}

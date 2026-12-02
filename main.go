@@ -238,6 +238,11 @@ func (s *BoardState) OnQuote(symbol string, quote domain.Quote) {
 		quote.LastPrice = decimal.Zero
 		quote.LastQty = 0
 		quote.TotalVol = 0
+		// The session bounds (reference, ceiling, floor) belong to the day of the
+		// frame too: yesterday's ceiling must never decide today's exemptions.
+		quote.RefPrice = decimal.Zero
+		quote.Ceiling = decimal.Zero
+		quote.Floor = decimal.Zero
 		quote.RawChannel = "mdds_replay"
 	}
 	originalQuote := quote

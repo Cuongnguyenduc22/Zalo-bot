@@ -427,7 +427,7 @@ func (c *DNSEMddsStreamClient) handleMddsPublish(client mqtt.Client, msg mqtt.Me
 		return
 	}
 
-	parsedSym, eventType, price, qty, totalVol, isQuote, bids, bidVols, asks, askVols, side, buyForeignQty, sellForeignQty, foreignRoom, expectedPrice, expectedQty, tradingSessionID, exchTime, buyForeignValue, sellForeignValue, closePrice := ParseDNSEProto(payload)
+	parsedSym, eventType, price, qty, totalVol, isQuote, bids, bidVols, asks, askVols, side, buyForeignQty, sellForeignQty, foreignRoom, expectedPrice, expectedQty, tradingSessionID, exchTime, buyForeignValue, sellForeignValue, closePrice, refPrice, ceilingPrice, floorPrice := ParseDNSEProto(payload)
 	if parsedSym != "" {
 		symbol = parsedSym
 	}
@@ -507,7 +507,11 @@ func (c *DNSEMddsStreamClient) handleMddsPublish(client mqtt.Client, msg mqtt.Me
 		hasForeign := buyForeignQty > 0 || sellForeignQty > 0 || foreignRoom > 0 ||
 			buyForeignValue > 0 || sellForeignValue > 0
 		hasExpected := expectedPrice > 0
-		if (price <= 0 || qty <= 0) && !hasForeign && !hasExpected {
+		// A StockInfo can carry only the session bounds (reference/ceiling/floor),
+		// republished each morning without any last trade. They drive the
+		// at-ceiling / at-floor exemptions, so such a frame must be delivered.
+		hasSession := refPrice > 0 || ceilingPrice > 0 || floorPrice > 0
+		if (price <= 0 || qty <= 0) && !hasForeign && !hasExpected && !hasSession {
 			return
 		}
 		if c.OnQuote != nil {
@@ -530,6 +534,9 @@ func (c *DNSEMddsStreamClient) handleMddsPublish(client mqtt.Client, msg mqtt.Me
 			_ = buyForeignValue
 			_ = sellForeignValue
 			_ = closePrice
+			quote.RefPrice = scaleSessionPrice(refPrice, symbol)
+			quote.Ceiling = scaleSessionPrice(ceilingPrice, symbol)
+			quote.Floor = scaleSessionPrice(floorPrice, symbol)
 			if expectedPrice > 0 {
 				quote.ExpectedPrice = domain.ScalePriceToVND(decimal.NewFromFloat(expectedPrice), symbol, "DNSE")
 			}
@@ -539,6 +546,23 @@ func (c *DNSEMddsStreamClient) handleMddsPublish(client mqtt.Client, msg mqtt.Me
 			c.OnQuote(symbol, quote)
 		}
 	}
+}
+
+// scaleSessionPrice converts a StockInfo session bound (reference, ceiling or
+// floor) from the wire's thousands of VND to VND. Unlike domain.ScalePriceToVND
+// it does not guess from the magnitude: every MDDS equity and covered-warrant
+// price is in thousands (trading-client-go normalizeMddsPrice), and a warrant
+// ceiling can legitimately exceed the 10 that heuristic treats as already-VND.
+// A zero (absent) bound stays zero.
+func scaleSessionPrice(p float64, symbol string) decimal.Decimal {
+	if p <= 0 {
+		return decimal.Zero
+	}
+	d := decimal.NewFromFloat(p)
+	if domain.GetInstrumentType(symbol) == domain.FUTURE {
+		return d
+	}
+	return d.Mul(decimal.NewFromInt(1000))
 }
 
 func (c *DNSEMddsStreamClient) StartMarketData(symbols []string, onQuote func(string, domain.Quote)) error {
@@ -611,6 +635,9 @@ func ParseDNSEProto(data []byte) (
 	buyForeignValue float64,
 	sellForeignValue float64,
 	closePrice float64,
+	refPrice float64,
+	ceilingPrice float64,
+	floorPrice float64,
 ) {
 	i := 0
 	for i < len(data) {
@@ -635,7 +662,7 @@ func ParseDNSEProto(data []byte) (
 			i += int(length)
 
 			if fieldNum == 41 {
-				symbol, price, qty, totalVol, buyForeignQty, sellForeignQty, foreignRoom, expectedPrice, expectedQty, tradingSessionID, exchTime, buyForeignValue, sellForeignValue, closePrice = parseMddsStockInfo(subData)
+				symbol, price, qty, totalVol, buyForeignQty, sellForeignQty, foreignRoom, expectedPrice, expectedQty, tradingSessionID, exchTime, buyForeignValue, sellForeignValue, closePrice, refPrice, ceilingPrice, floorPrice = parseMddsStockInfo(subData)
 				eventType = "TRADE"
 			} else if fieldNum == 45 {
 				symbol, price, qty, totalVol, side, tradingSessionID, exchTime = parseMddsTick(subData)
@@ -696,6 +723,9 @@ func parseMddsStockInfo(data []byte) (
 	buyForeignValue float64,
 	sellForeignValue float64,
 	closePrice float64,
+	refPrice float64,
+	ceilingPrice float64,
+	floorPrice float64,
 ) {
 	i := 0
 	for i < len(data) {
@@ -723,6 +753,14 @@ func parseMddsStockInfo(data []byte) (
 			}
 			exchTime = parseMddsTimestamp(data[i : i+int(length)])
 			i += int(length)
+		} else if fieldNum == 9 && wireType == 1 {
+			// Exchange reference price (tham chieu), thousands of VND. Captured live
+			// 2026-12-02: ACB f9=19.8 with f10=21.15 / f11=18.45 (the +/-7% HOSE band).
+			refPrice, i = readFloat64Field(data, i)
+		} else if fieldNum == 10 && wireType == 1 {
+			ceilingPrice, i = readFloat64Field(data, i)
+		} else if fieldNum == 11 && wireType == 1 {
+			floorPrice, i = readFloat64Field(data, i)
 		} else if fieldNum == 15 && wireType == 1 {
 			closePrice, i = readFloat64Field(data, i)
 		} else if fieldNum == 17 {
