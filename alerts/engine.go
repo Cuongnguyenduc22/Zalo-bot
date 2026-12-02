@@ -109,6 +109,15 @@ type Engine struct {
 	alerts    map[string]*ruleState
 	seq       uint64
 	onEvent   func(Alert)
+
+	// Feed continuity. While the market-data connection is down, right after it
+	// came back (holdUntil) or while the feed is stale, per-symbol rules are
+	// frozen: no new timers, no firing, and above all no RESOLVED events, which
+	// would otherwise flood the notifier and re-fire under new IDs afterwards.
+	feedDown  bool
+	holdUntil time.Time
+	paused    bool
+	pausedAt  time.Time
 }
 
 func NewEngine(cfg Config, onEvent func(Alert)) *Engine {
@@ -153,6 +162,71 @@ func (e *Engine) EvaluateFeed(now, feedAt time.Time, tradingHours bool) bool {
 	return stale
 }
 
+// FeedDown tells the engine the market-data connection dropped. Per-symbol
+// evaluation is frozen until FeedUp and the following hold window have passed.
+func (e *Engine) FeedDown(now time.Time) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.feedDown = true
+	if !e.paused {
+		e.paused = true
+		e.pausedAt = now
+	}
+}
+
+// FeedUp tells the engine the market-data connection is back. Evaluation stays
+// frozen for StartupGrace so the broker's retained replay can refill every book
+// before any rule judges it.
+func (e *Engine) FeedUp(now time.Time) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.feedDown = false
+	e.holdUntil = now.Add(e.cfg.StartupGrace)
+	if !e.paused {
+		e.paused = true
+		e.pausedAt = now
+	}
+}
+
+// holdLocked is the instant before which evaluation stays frozen: the later of
+// the reconnect hold and the process start grace.
+func (e *Engine) holdLocked() time.Time {
+	var hold time.Time
+	if e.cfg.StartupGrace > 0 {
+		hold = e.startedAt.Add(e.cfg.StartupGrace)
+	}
+	if e.holdUntil.After(hold) {
+		hold = e.holdUntil
+	}
+	return hold
+}
+
+// resumeLocked ends a pause. Pending (not yet fired) timers are dropped so the
+// outage never counts toward a threshold; open alerts keep their ID and have
+// their start shifted by the pause so they do not escalate on outage time.
+func (e *Engine) resumeLocked(now time.Time) {
+	shift := time.Duration(0)
+	if !e.pausedAt.IsZero() && now.After(e.pausedAt) {
+		shift = now.Sub(e.pausedAt)
+	}
+	for key, st := range e.states {
+		if st.alertID == "" {
+			delete(e.states, key)
+			continue
+		}
+		st.since = st.since.Add(shift)
+		st.lastSent = now
+	}
+	e.paused = false
+	e.pausedAt = time.Time{}
+}
+
 func (e *Engine) Evaluate(in Input) {
 	if !e.cfg.Enabled || in.Symbol == "" {
 		return
@@ -170,7 +244,21 @@ func (e *Engine) Evaluate(in Input) {
 		return
 	}
 
-	if in.FeedStale || !in.HasDepth {
+	// Frozen: the connection is down, was just re-established, or the feed is
+	// stale. State is left untouched on purpose (see the feedDown field comment).
+	if e.feedDown || in.FeedStale || in.Now.Before(e.holdLocked()) {
+		if !e.paused {
+			e.paused = true
+			e.pausedAt = in.Now
+		}
+		e.mu.Unlock()
+		return
+	}
+	if e.paused {
+		e.resumeLocked(in.Now)
+	}
+
+	if !in.HasDepth {
 		e.resolveRulesLocked(in, []string{"NO_BOTH_SIDES", "NO_BID", "NO_ASK", "SPREAD_HIGH"}, &events)
 		e.mu.Unlock()
 		e.emit(events)

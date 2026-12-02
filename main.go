@@ -172,9 +172,74 @@ func (s *BoardState) recalculateIV(sym string, incomingQuote domain.Quote) {
 	}
 }
 
+// ictLocation is the Vietnam exchange time zone.
+func ictLocation() *time.Location {
+	loc, err := time.LoadLocation("Asia/Ho_Chi_Minh")
+	if err != nil {
+		return time.FixedZone("ICT", 7*3600)
+	}
+	return loc
+}
+
+// isStaleReplay reports whether q is a retained Tick replayed by the broker
+// from an earlier trading day.
+func isStaleReplay(q domain.Quote, now time.Time) bool {
+	if !q.Retained || q.RawChannel != "mdds_trade" || q.Timestamp.IsZero() {
+		return false
+	}
+	loc := ictLocation()
+	ey, em, ed := q.Timestamp.In(loc).Date()
+	ny, nm, nd := now.In(loc).Date()
+	return time.Date(ey, em, ed, 0, 0, 0, 0, loc).Before(time.Date(ny, nm, nd, 0, 0, 0, 0, loc))
+}
+
+// Stream supervision thresholds. paho reconnects by itself within seconds; the
+// supervisor only steps in when it has not, or when the session is "up" but
+// useless.
+const (
+	streamDownRestartAfter = 90 * time.Second // socket closed this long: rebuild the client
+	streamSilenceLimit     = 90 * time.Second // open socket, no frame at all in trading hours
+	streamSubscribeLimit   = 45 * time.Second // open socket, SUBSCRIBE not fully acknowledged
+	streamPollInterval     = 2 * time.Second
+)
+
+// streamFault returns why the stream needs a fresh client, or "" if it is fine.
+// downSince is when the socket was first seen closed (zero while open).
+func streamFault(now time.Time, tradingHours, healthy bool, downSince, lastMsg, connectedAt time.Time, subscribedOK bool) string {
+	if !healthy {
+		if !downSince.IsZero() && now.Sub(downSince) >= streamDownRestartAfter {
+			return fmt.Sprintf("connection down for %s", now.Sub(downSince).Round(time.Second))
+		}
+		return ""
+	}
+	if !subscribedOK && !connectedAt.IsZero() && now.Sub(connectedAt) >= streamSubscribeLimit {
+		return fmt.Sprintf("subscribe not fully acknowledged %s after connect", now.Sub(connectedAt).Round(time.Second))
+	}
+	if tradingHours {
+		ref := lastMsg
+		if ref.IsZero() || ref.Before(connectedAt) {
+			ref = connectedAt
+		}
+		if !ref.IsZero() && now.Sub(ref) >= streamSilenceLimit {
+			return fmt.Sprintf("no market data for %s on an open connection", now.Sub(ref).Round(time.Second))
+		}
+	}
+	return ""
+}
+
 func (s *BoardState) OnQuote(symbol string, quote domain.Quote) {
 	s.mu.Lock()
 	s.LastMarketData = time.Now()
+	if isStaleReplay(quote, time.Now()) {
+		// The broker re-sends each topic's last Tick on every connect and
+		// reconnect, flagged Retained, with its original exchange time: it can be
+		// days old. It must not overwrite today's last price (which drives the
+		// price threshold and the floor/ceiling exemptions), nor be logged as a tick.
+		quote.LastPrice = decimal.Zero
+		quote.LastQty = 0
+		quote.TotalVol = 0
+		quote.RawChannel = "mdds_replay"
+	}
 	originalQuote := quote
 	existing, exists := s.Quotes[symbol]
 	if exists {
@@ -211,8 +276,10 @@ func (s *BoardState) OnQuote(symbol string, quote domain.Quote) {
 		if !quote.Open.IsZero() {
 			existing.Open = quote.Open
 		}
-		// A top-price message with empty sides is meaningful. It must clear the
-		// previous book; otherwise missing-side SLA alerts can never trigger.
+		// A top-price message replaces the whole book, including a side that is
+		// now empty, so missing-side SLA alerts can trigger. A message carrying no
+		// level at all is dropped by the DNSE parser before it gets here, so a book
+		// that empties completely is not visible in this path.
 		if quote.HasDepth {
 			existing.Bids = quote.Bids
 			existing.Asks = quote.Asks
@@ -700,6 +767,24 @@ func main() {
 	stream.SubscribePostClosing = false
 	stream.SubscribeSecDef = false
 
+	// Priority: the alerted CWs and their underlyings are subscribed first after
+	// every (re)connect, so their retained books arrive before the rest of the board.
+	for sym, und := range cfg.UserRefTickers {
+		stream.PrioritySymbols = append(stream.PrioritySymbols, sym, und)
+	}
+	stream.OnConnected = func(epoch uint64) {
+		state.AddEvent(fmt.Sprintf("MDDS connected (epoch %d)", epoch))
+		if state.AlertEngine != nil {
+			state.AlertEngine.FeedUp(time.Now())
+		}
+	}
+	stream.OnDisconnected = func(err error) {
+		state.AddEvent(fmt.Sprintf("MDDS connection lost: %v", err))
+		if state.AlertEngine != nil {
+			state.AlertEngine.FeedDown(time.Now())
+		}
+	}
+
 	go func() {
 		backoff := 1 * time.Second
 		for {
@@ -709,19 +794,41 @@ func main() {
 			})
 			if err != nil {
 				sysLogger.Warn("DNSE-MDDS-Stream", fmt.Sprintf("Stream error: %v. Reconnecting in %s...", err, backoff))
+				if state.AlertEngine != nil {
+					state.AlertEngine.FeedDown(time.Now())
+				}
 				time.Sleep(backoff)
 				backoff *= 2
 				if backoff > 60*time.Second {
 					backoff = 60 * time.Second
 				}
-			} else {
-				backoff = 1 * time.Second
-				for stream.IsHealthy() {
-					time.Sleep(5 * time.Second)
-				}
-				sysLogger.Warn("DNSE-MDDS-Stream", "Connection unhealthy. Reconnecting...")
-				stream.Close()
+				continue
 			}
+			backoff = 1 * time.Second
+
+			// paho owns short reconnects. Poll the real socket state (not paho's
+			// IsConnected, which stays true while it retries) and rebuild the client
+			// only when it is down too long, silent, or subscribed incompletely.
+			var downSince time.Time
+			for {
+				time.Sleep(streamPollInterval)
+				now := time.Now()
+				healthy := stream.IsHealthy()
+				if healthy {
+					downSince = time.Time{}
+				} else if downSince.IsZero() {
+					downSince = now
+				}
+				if reason := streamFault(now, isTradingHours(), healthy, downSince, stream.LastMessageAt(), stream.ConnectedAt(), stream.SubscribedOK()); reason != "" {
+					sysLogger.Warn("DNSE-MDDS-Stream", "Stream unusable ("+reason+"). Rebuilding the connection...")
+					state.AddEvent("MDDS rebuilt: " + reason)
+					if state.AlertEngine != nil {
+						state.AlertEngine.FeedDown(now)
+					}
+					break
+				}
+			}
+			stream.Close()
 		}
 	}()
 

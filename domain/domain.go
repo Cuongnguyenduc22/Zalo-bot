@@ -46,6 +46,11 @@ type Quote struct {
 	ForeignRoom    int64 `json:"foreign_room"`
 	ForeignMaxRoom int64 `json:"foreign_max_room"`
 
+	// Retained is true when the MQTT broker replayed this frame from its
+	// last-value store right after a SUBSCRIBE (every connect and reconnect).
+	// Such a frame can be days old: its Timestamp is the original exchange time.
+	Retained bool `json:"retained"`
+
 	Side             string          `json:"side"`
 	Board            string          `json:"board"`
 	TradingSessionID int64           `json:"trading_session_id"`

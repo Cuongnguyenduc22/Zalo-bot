@@ -94,3 +94,95 @@ func TestClearSymbolRemovesActiveAlertWithoutEmittingResolution(t *testing.T) {
 		t.Fatalf("clear must not emit an event, got %#v", got)
 	}
 }
+
+func reconnectTestEngine(t *testing.T) (*Engine, *[]Alert, time.Time) {
+	t.Helper()
+	t0 := time.Date(2026, 11, 26, 10, 0, 0, 0, time.Local)
+	cfg := DefaultConfig()
+	cfg.StartupGrace = 10 * time.Second
+	cfg.MissingSideWarning = time.Minute
+	cfg.MissingSideCritical = 5 * time.Minute
+	var got []Alert
+	engine := NewEngine(cfg, func(a Alert) { got = append(got, a) })
+	engine.startedAt = t0.Add(-time.Hour)
+	return engine, &got, t0
+}
+
+func noAskInput(now time.Time) Input {
+	return Input{Now: now, Symbol: "CACB2616", TradingHours: true, HasDepth: true, DepthAt: now, FeedAt: now, BestBid: 100, BidQty: 100000}
+}
+
+func TestReconnectKeepsOpenAlertWithoutResolveOrEscalation(t *testing.T) {
+	engine, got, t0 := reconnectTestEngine(t)
+	engine.Evaluate(noAskInput(t0))
+	engine.Evaluate(noAskInput(t0.Add(time.Minute)))
+	if len(*got) != 1 || (*got)[0].Kind != EventFiring {
+		t.Fatalf("expected one FIRING before the drop, got %#v", *got)
+	}
+	id := (*got)[0].ID
+
+	// An 8 minute outage: far more than the 5 minute critical threshold.
+	engine.FeedDown(t0.Add(90 * time.Second))
+	engine.Evaluate(noAskInput(t0.Add(2 * time.Minute)))
+	engine.FeedUp(t0.Add(10 * time.Minute))
+	engine.Evaluate(noAskInput(t0.Add(10*time.Minute + 5*time.Second))) // inside the hold window
+	engine.Evaluate(noAskInput(t0.Add(10*time.Minute + 11*time.Second)))
+	if len(*got) != 1 {
+		t.Fatalf("outage must not resolve, re-fire or escalate the open alert, got %#v", *got)
+	}
+
+	// Fresh data shows the ask is back: now it resolves, under the original ID.
+	fresh := noAskInput(t0.Add(10*time.Minute + 20*time.Second))
+	fresh.BestAsk, fresh.AskQty = 105, 100000
+	engine.Evaluate(fresh)
+	if len(*got) != 2 || (*got)[1].Kind != EventResolved || (*got)[1].ID != id {
+		t.Fatalf("expected RESOLVED with ID %s, got %#v", id, *got)
+	}
+}
+
+func TestReconnectRestartsPendingTimers(t *testing.T) {
+	engine, got, t0 := reconnectTestEngine(t)
+	engine.Evaluate(noAskInput(t0)) // pending timer starts, 1 minute to fire
+	engine.FeedDown(t0.Add(10 * time.Second))
+	engine.FeedUp(t0.Add(10 * time.Minute))
+	resume := t0.Add(10*time.Minute + 10*time.Second)
+	engine.Evaluate(noAskInput(resume))
+	engine.Evaluate(noAskInput(resume.Add(30 * time.Second)))
+	if len(*got) != 0 {
+		t.Fatalf("outage time must not count toward the warning threshold, got %#v", *got)
+	}
+	engine.Evaluate(noAskInput(resume.Add(70 * time.Second)))
+	if len(*got) != 1 || (*got)[0].Kind != EventFiring {
+		t.Fatalf("expected FIRING one minute after the feed resumed, got %#v", *got)
+	}
+}
+
+func TestStaleFeedFreezesOpenAlertsInsteadOfResolvingThem(t *testing.T) {
+	engine, got, t0 := reconnectTestEngine(t)
+	engine.Evaluate(noAskInput(t0))
+	engine.Evaluate(noAskInput(t0.Add(time.Minute)))
+	stale := noAskInput(t0.Add(2 * time.Minute))
+	stale.FeedStale = true
+	engine.Evaluate(stale)
+	if len(*got) != 1 {
+		t.Fatalf("a stale feed must not emit RESOLVED for open alerts, got %#v", *got)
+	}
+}
+
+func TestStartupGraceFreezesEvaluation(t *testing.T) {
+	t0 := time.Date(2026, 11, 26, 10, 0, 0, 0, time.Local)
+	cfg := DefaultConfig()
+	cfg.StartupGrace = 30 * time.Second
+	cfg.MissingSideWarning = 0
+	var got []Alert
+	engine := NewEngine(cfg, func(a Alert) { got = append(got, a) })
+	engine.startedAt = t0
+	engine.Evaluate(noAskInput(t0.Add(10 * time.Second)))
+	if len(got) != 0 {
+		t.Fatalf("no alerts may fire inside the startup grace, got %#v", got)
+	}
+	engine.Evaluate(noAskInput(t0.Add(31 * time.Second)))
+	if len(got) != 1 || !got[0].StartedAt.Equal(t0.Add(31*time.Second)) {
+		t.Fatalf("the timer must start after the grace (at +31s), got %#v", got)
+	}
+}

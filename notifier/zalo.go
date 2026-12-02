@@ -81,13 +81,80 @@ func (z *Zalo) SendStartupNotice(now time.Time) {
 	}
 }
 
+// Alerts that arrive together are sent as one summary instead of one message
+// each. A reconnect or a mass quote change can fire or resolve dozens of rules
+// in the same second; every event is still written to logs/alerts.csv, only the
+// chat channel is collapsed.
+const (
+	burstWindow    = time.Second // how long to gather alerts after the first one
+	burstThreshold = 6           // more than this many alerts in one window become a summary
+	burstMax       = 500
+	summaryListMax = 15
+)
+
 func (z *Zalo) worker() {
-	for alert := range z.queue {
-		text := FormatAlert(alert)
-		for _, chatID := range z.chatIDs {
-			_ = z.SendText(context.Background(), chatID, text)
+	for first := range z.queue {
+		batch := []alerts.Alert{first}
+		timer := time.NewTimer(burstWindow)
+	collect:
+		for len(batch) < burstMax {
+			select {
+			case a, ok := <-z.queue:
+				if !ok {
+					break collect
+				}
+				batch = append(batch, a)
+			case <-timer.C:
+				break collect
+			}
+		}
+		timer.Stop()
+		for _, text := range FormatBatch(batch) {
+			for _, chatID := range z.chatIDs {
+				_ = z.SendText(context.Background(), chatID, text)
+			}
 		}
 	}
+}
+
+// FormatBatch renders alerts gathered in one window: each on its own up to
+// burstThreshold, otherwise a single summary that still lists the alert IDs
+// (needed for "ACK <id>") of the events that need a reply.
+func FormatBatch(batch []alerts.Alert) []string {
+	if len(batch) <= burstThreshold {
+		out := make([]string, 0, len(batch))
+		for _, a := range batch {
+			out = append(out, FormatAlert(a))
+		}
+		return out
+	}
+	counts := map[string]int{}
+	var keys []string
+	for _, a := range batch {
+		k := fmt.Sprintf("%s %s", a.Kind, a.Rule)
+		if counts[k] == 0 {
+			keys = append(keys, k)
+		}
+		counts[k]++
+	}
+	lines := []string{fmt.Sprintf("⚠️ %d thay đổi cảnh báo trong ~%ds (thường do mất/khôi phục kết nối dữ liệu)", len(batch), int(burstWindow.Seconds()))}
+	for _, k := range keys {
+		lines = append(lines, fmt.Sprintf("• %s: %d", k, counts[k]))
+	}
+	listed := 0
+	for _, a := range batch {
+		if a.Kind != alerts.EventFiring && a.Kind != alerts.EventEscalated {
+			continue
+		}
+		if listed == summaryListMax {
+			lines = append(lines, "…")
+			break
+		}
+		lines = append(lines, fmt.Sprintf("%s %s %s | %s", a.Severity, a.Rule, a.Symbol, a.ID))
+		listed++
+	}
+	lines = append(lines, "Chi tiết đầy đủ: logs/alerts.csv")
+	return []string{strings.Join(lines, "\n")}
 }
 
 func FormatAlert(a alerts.Alert) string {
