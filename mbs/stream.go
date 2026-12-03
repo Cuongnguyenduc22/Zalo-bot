@@ -97,6 +97,8 @@ type Client struct {
 	ready           atomic.Bool
 	connectedAtNano atomic.Int64
 	lastMsgNano     atomic.Int64
+	drops           atomic.Int64 // last-trade publishes the decoder discarded
+	indicative      atomic.Int64 // auction indicative-match messages ignored
 }
 
 // symState is what the client remembers per symbol, guarded by Client.mu.
@@ -107,7 +109,19 @@ type symState struct {
 	bookSeq  uint64
 	tradeSeq uint64
 	bookFP   string // fingerprint of the last book handed to the consumer
+
+	// streamVol is the cumulative volume of the last streamed trade. Each trade carries
+	// the running total, so a jump larger than the trade's own quantity means a trade
+	// before it never reached us. Only the stream feeds it, so a snapshot cannot hide
+	// a gap.
+	streamVol int64
+	// totalVol is the highest cumulative volume seen from the stream or a snapshot:
+	// what an auction message must exceed to count as a trade.
+	totalVol int64
 }
+
+// maxDropDumps bounds how many undecodable-as-trade payloads are dumped to the log.
+const maxDropDumps = 20
 
 // NewClient returns a client for brokerURL ("" selects DefaultBrokerURL).
 func NewClient(brokerURL string, snapshots Fetcher) *Client {
@@ -450,6 +464,9 @@ func (c *Client) applySnapshots(snaps []Snapshot, wanted []string, reqSeq uint64
 	for _, s := range snaps {
 		got[s.Symbol] = true
 		st := c.state(s.Symbol)
+		if s.TotalVol > st.totalVol {
+			st.totalVol = s.TotalVol // the baseline an auction message must beat
+		}
 		withBook := st.bookSeq <= reqSeq
 		withTrade := st.tradeSeq <= reqSeq
 		if withBook && s.HasBook {
@@ -534,6 +551,11 @@ func (c *Client) handlePublish(client mqtt.Client, msg mqtt.Message) {
 		logWarn(fmt.Sprintf("Undecodable message on %s: %v", msg.Topic(), err))
 		return
 	}
+	// A publish on a last-trade topic that yields no trade was discarded by the decoder
+	// (zero price or quantity). Dump the first few so a silent loss can be diagnosed.
+	if strings.HasPrefix(msg.Topic(), "mkt/lasttrade/") && !hasTrade(msgs) && c.drops.Add(1) <= maxDropDumps {
+		logWarn(fmt.Sprintf("Last-trade publish on %s produced no trade; payload %x", msg.Topic(), msg.Payload()))
+	}
 	for _, m := range msgs {
 		switch {
 		case m.Book != nil:
@@ -542,6 +564,26 @@ func (c *Client) handlePublish(client mqtt.Client, msg mqtt.Message) {
 			c.onTrade(m.Trade, now, msg.Retained())
 		}
 	}
+}
+
+// inAuctionWindow reports whether exchange time t falls in the HOSE opening
+// (09:00-09:15) or closing (14:30-14:45) auction. A zero time is not in a window.
+func inAuctionWindow(t time.Time) bool {
+	if t.IsZero() {
+		return false
+	}
+	h, m, _ := t.In(ict).Clock()
+	mins := h*60 + m
+	return (mins >= 9*60 && mins < 9*60+15) || (mins >= 14*60+30 && mins < 14*60+45)
+}
+
+func hasTrade(msgs []Message) bool {
+	for _, m := range msgs {
+		if m.Trade != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) onBook(b *Book, now time.Time, retained bool) {
@@ -563,7 +605,28 @@ func (c *Client) onBook(b *Book, now time.Time, retained bool) {
 
 func (c *Client) onTrade(t *Trade, now time.Time, retained bool) {
 	c.mu.Lock()
-	c.state(t.Symbol).tradeSeq = c.seq.Add(1)
+	st := c.state(t.Symbol)
+	// During the opening and closing auctions the broker publishes the indicative
+	// match (price and volume the auction would clear at) on the last-trade topic.
+	// Nothing has traded, so the cumulative volume has not moved. It is not a trade
+	// and must not become the last price. The real match arrives after the window
+	// with the volume added.
+	if inAuctionWindow(t.Time) && t.TotalVol <= st.totalVol {
+		c.indicative.Add(1)
+		c.mu.Unlock()
+		return
+	}
+	st.tradeSeq = c.seq.Add(1)
+	if st.streamVol > 0 && t.TotalVol > st.streamVol+t.Qty {
+		logWarn(fmt.Sprintf("Trade stream gap on %s: total volume %d -> %d but this trade is only %d; %d shares missing",
+			t.Symbol, st.streamVol, t.TotalVol, t.Qty, t.TotalVol-st.streamVol-t.Qty))
+	}
+	if t.TotalVol > st.streamVol {
+		st.streamVol = t.TotalVol
+	}
+	if t.TotalVol > st.totalVol {
+		st.totalVol = t.TotalVol
+	}
 	cb := c.OnQuote
 	c.mu.Unlock()
 	if cb == nil {

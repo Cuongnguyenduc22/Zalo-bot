@@ -389,3 +389,59 @@ func TestPeriodicReseedRuns(t *testing.T) {
 		t.Fatalf("an unchanged book must not be delivered again by a reseed: %d", books)
 	}
 }
+
+func TestAuctionIndicativeMatchIsNotATrade(t *testing.T) {
+	r := newRig(t, "CAAA2601")
+	r.start(t)
+	waitFor(t, "ready", 5*time.Second, func() bool { return r.ready.Load() == 1 })
+	topic := tradeTopicPrefix + "CAAA2601"
+
+	// A normal trade in the continuous session sets the volume baseline.
+	r.broker.publishAll(topic, lastTradePayload("CAAA2601", "142000000", 40, 100, 4200))
+	// Closing auction: indicative price and volume, cumulative volume has not moved.
+	r.broker.publishAll(topic, lastTradePayload("CAAA2601", "143427000", 30, 80000, 4200))
+	// Opening auction style message with no volume yet.
+	r.broker.publishAll(topic, lastTradePayload("CAAA2601", "090500000", 31, 5000, 0))
+	// The real auction match, after the window, with the volume added.
+	r.broker.publishAll(topic, lastTradePayload("CAAA2601", "144519000", 30, 80000, 84200))
+
+	waitFor(t, "two trades", 5*time.Second, func() bool { return len(r.out.find("CAAA2601", ChannelTrade)) == 2 })
+	time.Sleep(100 * time.Millisecond) // let anything wrongly accepted arrive
+	got := r.out.find("CAAA2601", ChannelTrade)
+	if len(got) != 2 {
+		t.Fatalf("expected the continuous trade and the real match only, got %d trades", len(got))
+	}
+	if got[0].LastPrice.IntPart() != 40 || got[1].LastPrice.IntPart() != 30 || got[1].TotalVol != 84200 {
+		t.Fatalf("wrong trades delivered: %+v / %+v", got[0], got[1])
+	}
+	if n := r.client.indicative.Load(); n != 2 {
+		t.Fatalf("expected 2 indicative messages ignored, got %d", n)
+	}
+}
+
+func TestAuctionTradeThatAddsVolumeIsKept(t *testing.T) {
+	// If the exchange ever matches inside the window, the volume grows: that is a trade.
+	r := newRig(t, "CAAA2601")
+	r.start(t)
+	waitFor(t, "ready", 5*time.Second, func() bool { return r.ready.Load() == 1 })
+	topic := tradeTopicPrefix + "CAAA2601"
+	r.broker.publishAll(topic, lastTradePayload("CAAA2601", "142000000", 40, 100, 4200))
+	r.broker.publishAll(topic, lastTradePayload("CAAA2601", "143500000", 41, 200, 4400))
+	waitFor(t, "both trades", 5*time.Second, func() bool { return len(r.out.find("CAAA2601", ChannelTrade)) == 2 })
+}
+
+func TestInAuctionWindow(t *testing.T) {
+	at := func(h, m, s int) time.Time { return time.Date(2026, 12, 3, h, m, s, 0, ict) }
+	for _, c := range []struct {
+		t    time.Time
+		want bool
+	}{
+		{at(8, 59, 59), false}, {at(9, 0, 0), true}, {at(9, 14, 59), true}, {at(9, 15, 0), false},
+		{at(11, 0, 0), false}, {at(14, 29, 59), false}, {at(14, 30, 0), true}, {at(14, 44, 59), true},
+		{at(14, 45, 0), false}, {time.Time{}, false},
+	} {
+		if got := inAuctionWindow(c.t); got != c.want {
+			t.Errorf("%s: got %v want %v", c.t.Format("15:04:05"), got, c.want)
+		}
+	}
+}
