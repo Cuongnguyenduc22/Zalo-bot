@@ -19,7 +19,6 @@ import (
 
 	"cw_board_iv_prod/alerts"
 	"cw_board_iv_prod/dashboard"
-	"cw_board_iv_prod/dnse"
 	"cw_board_iv_prod/domain"
 	"cw_board_iv_prod/iv"
 	"cw_board_iv_prod/mm"
@@ -166,7 +165,7 @@ func (s *BoardState) recalculateIV(sym string, incomingQuote domain.Quote) {
 		ivValue, _ := tracker.Update(priceF)
 		det.LastIV = ivValue
 
-		if incomingQuote.RawChannel == "mdds_trade" && incomingQuote.Symbol == sym {
+		if incomingQuote.RawChannel == domain.ChannelTrade && incomingQuote.Symbol == sym {
 			s.writeTickLog(sym, priceF, incomingQuote.LastQty, ivValue, undPx, incomingQuote.TotalVol)
 		}
 	}
@@ -184,7 +183,7 @@ func ictLocation() *time.Location {
 // isStaleReplay reports whether q is a retained Tick replayed by the broker
 // from an earlier trading day.
 func isStaleReplay(q domain.Quote, now time.Time) bool {
-	if !q.Retained || q.RawChannel != "mdds_trade" || q.Timestamp.IsZero() {
+	if !q.Retained || q.RawChannel != domain.ChannelTrade || q.Timestamp.IsZero() {
 		return false
 	}
 	loc := ictLocation()
@@ -243,7 +242,7 @@ func (s *BoardState) OnQuote(symbol string, quote domain.Quote) {
 		quote.RefPrice = decimal.Zero
 		quote.Ceiling = decimal.Zero
 		quote.Floor = decimal.Zero
-		quote.RawChannel = "mdds_replay"
+		quote.RawChannel = domain.ChannelReplay
 	}
 	originalQuote := quote
 	existing, exists := s.Quotes[symbol]
@@ -337,6 +336,22 @@ func (s *BoardState) OnQuote(symbol string, quote domain.Quote) {
 	s.mu.Unlock()
 }
 
+// minAlertPrice is the price, in VND, at or below which a warrant is not alerted.
+const minAlertPrice = 200
+
+// alertFilterPrice is the price the minAlertPrice filter looks at: the last traded
+// price, or, until the warrant's first trade of the day, today's reference price. A
+// warrant that has not traded yet has no last price, but its market maker is already
+// bound to quote it, so it must not escape the missing-side and spread rules.
+// Ceiling and floor exemptions keep using the last traded price only.
+func alertFilterPrice(q domain.Quote) float64 {
+	if p, _ := q.LastPrice.Float64(); p > 0 {
+		return p
+	}
+	p, _ := q.RefPrice.Float64()
+	return p
+}
+
 func (s *BoardState) EvaluateAlerts() {
 	if s.AlertEngine == nil {
 		return
@@ -356,10 +371,9 @@ func (s *BoardState) EvaluateAlerts() {
 			continue
 		}
 		quote := s.Quotes[sym]
-		last, _ := quote.LastPrice.Float64()
 		// Symbols at or below the threshold remain visible on the dashboard,
 		// but are excluded from alerting and notification delivery.
-		if last <= 200 {
+		if alertFilterPrice(quote) <= minAlertPrice {
 			suppressed = append(suppressed, sym)
 			continue
 		}
@@ -614,6 +628,14 @@ func main() {
 	sysLogger := telemetry.GetSystemLogger()
 	sysLogger.Silent = true
 
+	// Secrets (feed logins, Zalo token) may live in a git-ignored .env file. A variable
+	// already set in the environment wins over the file.
+	if set, err := loadDotEnv(".env"); err != nil {
+		sysLogger.Warn("CONFIG", fmt.Sprintf("Could not read .env: %v", err))
+	} else if len(set) > 0 {
+		sysLogger.Info("CONFIG", fmt.Sprintf("Loaded %d variable(s) from .env", len(set)))
+	}
+
 	cfg, err := scanner.LoadConfig("config.json")
 	if err != nil {
 		sysLogger.Warn("CONFIG", fmt.Sprintf("Using default config (config.json error: %v)", err))
@@ -623,7 +645,14 @@ func main() {
 	forceHours := flag.Bool("force-hours", false, "Force trading hours to true for testing")
 	webPort := flag.String("web-port", cfg.WebPort, "Web dashboard port (empty disables the dashboard)")
 	startupNotice := flag.Bool("startup-notice", false, "Send the Zalo startup notice for a deliberate manual start")
+	feedFlag := flag.String("feed", cfg.Feed, "Market-data feed: dnse or mbs (overrides config.json)")
 	flag.Parse()
+
+	feedName, err := normalizeFeed(*feedFlag)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 
 	if *forceHours {
 		_ = os.Setenv("FORCE_TRADING_HOURS", "true")
@@ -749,7 +778,7 @@ func main() {
 		}
 		state.Trackers[sym] = iv.NewIVTracker(0, meta.ExercisePrice, T, cfg.RiskFreeRate, meta.ExerciseRatio, 0)
 
-		state.Quotes[sym] = domain.Quote{Symbol: sym, Exchange: "DNSE"}
+		state.Quotes[sym] = domain.Quote{Symbol: sym, Exchange: feedExchange(feedName)}
 		state.LastQuotes[sym] = time.Now()
 	}
 
@@ -762,80 +791,13 @@ func main() {
 	}
 	state.mu.Unlock()
 
-	brokerURL := os.Getenv("DNSE_MDDS_URL")
-	if brokerURL == "" {
-		brokerURL = "wss://datafeed-krx.dnse.com.vn/wss"
+	feedSrc, err := newFeed(feedName, cfg, state)
+	if err != nil {
+		state.TUI.Cleanup()
+		fmt.Fprintf(os.Stderr, "Cannot start the %s feed: %v\n", feedName, err)
+		os.Exit(1)
 	}
-
-	stream := dnse.NewDNSEMddsStreamClient(brokerURL)
-	stream.SubscribeOddLot = false
-	stream.SubscribePostClosing = false
-	stream.SubscribeSecDef = false
-
-	// Priority: the alerted CWs and their underlyings are subscribed first after
-	// every (re)connect, so their retained books arrive before the rest of the board.
-	for sym, und := range cfg.UserRefTickers {
-		stream.PrioritySymbols = append(stream.PrioritySymbols, sym, und)
-	}
-	stream.OnConnected = func(epoch uint64) {
-		state.AddEvent(fmt.Sprintf("MDDS connected (epoch %d)", epoch))
-		if state.AlertEngine != nil {
-			state.AlertEngine.FeedUp(time.Now())
-		}
-	}
-	stream.OnDisconnected = func(err error) {
-		state.AddEvent(fmt.Sprintf("MDDS connection lost: %v", err))
-		if state.AlertEngine != nil {
-			state.AlertEngine.FeedDown(time.Now())
-		}
-	}
-
-	go func() {
-		backoff := 1 * time.Second
-		for {
-			sysLogger.Info("DNSE-MDDS-Stream", "Connecting to stream...")
-			err := stream.StartMarketData(allSyms, func(symbol string, quote domain.Quote) {
-				state.OnQuote(symbol, quote)
-			})
-			if err != nil {
-				sysLogger.Warn("DNSE-MDDS-Stream", fmt.Sprintf("Stream error: %v. Reconnecting in %s...", err, backoff))
-				if state.AlertEngine != nil {
-					state.AlertEngine.FeedDown(time.Now())
-				}
-				time.Sleep(backoff)
-				backoff *= 2
-				if backoff > 60*time.Second {
-					backoff = 60 * time.Second
-				}
-				continue
-			}
-			backoff = 1 * time.Second
-
-			// paho owns short reconnects. Poll the real socket state (not paho's
-			// IsConnected, which stays true while it retries) and rebuild the client
-			// only when it is down too long, silent, or subscribed incompletely.
-			var downSince time.Time
-			for {
-				time.Sleep(streamPollInterval)
-				now := time.Now()
-				healthy := stream.IsHealthy()
-				if healthy {
-					downSince = time.Time{}
-				} else if downSince.IsZero() {
-					downSince = now
-				}
-				if reason := streamFault(now, isTradingHours(), healthy, downSince, stream.LastMessageAt(), stream.ConnectedAt(), stream.SubscribedOK()); reason != "" {
-					sysLogger.Warn("DNSE-MDDS-Stream", "Stream unusable ("+reason+"). Rebuilding the connection...")
-					state.AddEvent("MDDS rebuilt: " + reason)
-					if state.AlertEngine != nil {
-						state.AlertEngine.FeedDown(now)
-					}
-					break
-				}
-			}
-			stream.Close()
-		}
-	}()
+	go superviseFeed(feedSrc, state, allSyms)
 
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()

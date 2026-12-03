@@ -13,6 +13,15 @@ type PricePoint struct {
 	Quantity int64           `json:"quantity"`
 }
 
+// Quote.RawChannel values. They are feed-neutral: every market-data feed labels its
+// frames with these, and the consumer keys behaviour on them.
+const (
+	ChannelBook     = "book"     // a full replacement of the order book
+	ChannelTrade    = "trade"    // a matched trade (and session data riding with it)
+	ChannelSnapshot = "snapshot" // a seed from an HTTP snapshot, not a live frame
+	ChannelReplay   = "replay"   // a retained trade from an earlier day, stripped of prices
+)
+
 // Quote represents a multi-level market data snapshot.
 type Quote struct {
 	Symbol     string          `json:"symbol"`

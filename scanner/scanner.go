@@ -40,6 +40,8 @@ const (
 )
 
 type Config struct {
+	// Feed selects the market-data source: "dnse" (default) or "mbs".
+	Feed           string            `json:"feed"`
 	RiskFreeRate   float64           `json:"risk_free_rate"`
 	WebPort        string            `json:"web_port"`
 	MinMMQty       float64           `json:"min_mm_qty"`
@@ -77,6 +79,7 @@ func DefaultConfig() *Config {
 		refs[k] = v
 	}
 	return &Config{
+		Feed:           "dnse",
 		RiskFreeRate:   RiskFreeRate,
 		WebPort:        "8086",
 		MinMMQty:       MinMMQty,
