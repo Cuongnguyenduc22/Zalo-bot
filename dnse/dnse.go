@@ -465,7 +465,7 @@ func (c *DNSEMddsStreamClient) handleMddsPublish(client mqtt.Client, msg mqtt.Me
 			domainBids := make([]domain.PricePoint, len(bids))
 			for idx, p := range bids {
 				domainBids[idx] = domain.PricePoint{
-					Price:    domain.ScalePriceToVND(decimal.NewFromFloat(p), symbol, "DNSE"),
+					Price:    scaleMddsPrice(p, symbol),
 					Quantity: domain.LotsToShares(int64(bidVols[idx]), symbol),
 				}
 			}
@@ -473,7 +473,7 @@ func (c *DNSEMddsStreamClient) handleMddsPublish(client mqtt.Client, msg mqtt.Me
 			domainAsks := make([]domain.PricePoint, len(asks))
 			for idx, p := range asks {
 				domainAsks[idx] = domain.PricePoint{
-					Price:    domain.ScalePriceToVND(decimal.NewFromFloat(p), symbol, "DNSE"),
+					Price:    scaleMddsPrice(p, symbol),
 					Quantity: domain.LotsToShares(int64(askVols[idx]), symbol),
 				}
 			}
@@ -517,7 +517,7 @@ func (c *DNSEMddsStreamClient) handleMddsPublish(client mqtt.Client, msg mqtt.Me
 		if c.OnQuote != nil {
 			quote := domain.Quote{
 				Symbol:           symbol,
-				LastPrice:        domain.ScalePriceToVND(decimal.NewFromFloat(price), symbol, "DNSE"),
+				LastPrice:        scaleMddsPrice(price, symbol),
 				LastQty:          domain.LotsToShares(int64(qty), symbol),
 				TotalVol:         domain.LotsToShares(int64(totalVol), symbol),
 				Timestamp:        tTime,
@@ -534,11 +534,11 @@ func (c *DNSEMddsStreamClient) handleMddsPublish(client mqtt.Client, msg mqtt.Me
 			_ = buyForeignValue
 			_ = sellForeignValue
 			_ = closePrice
-			quote.RefPrice = scaleSessionPrice(refPrice, symbol)
-			quote.Ceiling = scaleSessionPrice(ceilingPrice, symbol)
-			quote.Floor = scaleSessionPrice(floorPrice, symbol)
+			quote.RefPrice = scaleMddsPrice(refPrice, symbol)
+			quote.Ceiling = scaleMddsPrice(ceilingPrice, symbol)
+			quote.Floor = scaleMddsPrice(floorPrice, symbol)
 			if expectedPrice > 0 {
-				quote.ExpectedPrice = domain.ScalePriceToVND(decimal.NewFromFloat(expectedPrice), symbol, "DNSE")
+				quote.ExpectedPrice = scaleMddsPrice(expectedPrice, symbol)
 			}
 			if expectedQty > 0 {
 				quote.ExpectedQuantity = domain.LotsToShares(expectedQty, symbol)
@@ -548,13 +548,14 @@ func (c *DNSEMddsStreamClient) handleMddsPublish(client mqtt.Client, msg mqtt.Me
 	}
 }
 
-// scaleSessionPrice converts a StockInfo session bound (reference, ceiling or
-// floor) from the wire's thousands of VND to VND. Unlike domain.ScalePriceToVND
-// it does not guess from the magnitude: every MDDS equity and covered-warrant
-// price is in thousands (trading-client-go normalizeMddsPrice), and a warrant
-// ceiling can legitimately exceed the 10 that heuristic treats as already-VND.
-// A zero (absent) bound stays zero.
-func scaleSessionPrice(p float64, symbol string) decimal.Decimal {
+// scaleMddsPrice converts an MDDS price (book level, last, expected, reference,
+// ceiling or floor) from the wire's thousands of VND to VND. It deliberately does
+// not use domain.ScalePriceToVND, which guesses the unit from the magnitude: every
+// MDDS equity and covered-warrant price is in thousands (trading-client-go
+// normalizeMddsPrice), and a warrant can legitimately trade at 10 (10,000 VND) or
+// more, which that heuristic treats as already-VND. Futures are index points and
+// are left as they are. A zero (absent) price stays zero.
+func scaleMddsPrice(p float64, symbol string) decimal.Decimal {
 	if p <= 0 {
 		return decimal.Zero
 	}

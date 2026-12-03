@@ -430,3 +430,54 @@ func TestSessionBoundsAreDeliveredAndScaledToVND(t *testing.T) {
 		}
 	}
 }
+
+func TestWarrantPricesOfTenThousandVNDOrMoreAreScaled(t *testing.T) {
+	broker := newStubBroker(t)
+	c := newTestClient(broker, "CVIC2516")
+	quotes := make(chan domain.Quote, 8)
+	c.OnQuote = func(_ string, q domain.Quote) { quotes <- q }
+	subscribed := make(chan struct{}, 1)
+	c.OnSubscribed = func(uint64, bool) { subscribed <- struct{}{} }
+	if err := c.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	<-subscribed
+
+	next := func() domain.Quote {
+		t.Helper()
+		select {
+		case q := <-quotes:
+			return q
+		case <-time.After(5 * time.Second):
+			t.Fatal("no quote received")
+			return domain.Quote{}
+		}
+	}
+	level := func(price, qty float64) []byte { return append(pbFixed64(1, price), pbFixed64(2, qty)...) }
+
+	// Book captured live on 2026-12-03: CVIC2516 bid 26.18 / ask 26.46, thousands of VND.
+	book := pbBytes(4, []byte("CVIC2516"))
+	book = append(book, pbBytes(6, level(26.18, 250))...)
+	book = append(book, pbBytes(7, level(26.46, 80))...)
+	broker.publishAll("quotes/krx/mdds/topprice/v1/roundlot/symbol/CVIC2516", pbBytes(46, book), false)
+	q := next()
+	if q.BestBid.IntPart() != 26180 || q.BestAsk.IntPart() != 26460 {
+		t.Fatalf("book = %s / %s, want 26180 / 26460", q.BestBid, q.BestAsk)
+	}
+
+	tick := pbBytes(4, []byte("CVIC2516"))
+	tick = append(tick, pbFixed64(5, 25.9)...)
+	tick = append(tick, pbFixed64(6, 10)...)
+	broker.publishAll("quotes/krx/mdds/tick/v1/roundlot/symbol/CVIC2516", pbBytes(45, tick), false)
+	if q = next(); q.LastPrice.IntPart() != 25900 {
+		t.Fatalf("last price = %s, want 25900", q.LastPrice)
+	}
+
+	// StockInfo expected (auction) price, field 21.
+	info := append(pbBytes(4, []byte("CVIC2516")), pbFixed64(21, 28.24)...)
+	broker.publishAll("quotes/krx/mdds/stockinfo/v1/roundlot/symbol/CVIC2516", pbBytes(41, info), false)
+	if q = next(); q.ExpectedPrice.IntPart() != 28240 {
+		t.Fatalf("expected price = %s, want 28240", q.ExpectedPrice)
+	}
+}
