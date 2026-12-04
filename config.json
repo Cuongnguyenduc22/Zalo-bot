@@ -1,5 +1,5 @@
 {
-  "feed": "dnse",
+  "feed": "mbs",
   "risk_free_rate": 0.06,
   "web_port": "8086",
   "min_mm_qty": 100000,

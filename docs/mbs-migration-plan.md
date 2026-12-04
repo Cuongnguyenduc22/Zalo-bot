@@ -1,6 +1,6 @@
 # Plan: move market data from DNSE MDDS to MBS S24
 
-Status: **phases 1-3 built, not yet shadow-run** (2026-12-03). Based on captures taken 10:38 to 10:52 ICT (continuous session). The default feed is still `dnse`.
+Status: **switched to `mbs`** (2026-12-04). `config.json` now has `"feed": "mbs"`, and `"dnse"` is the rollback. The switch followed two shadow sessions (section 10). The deployed bot changes feed only when it is rebuilt and restarted with the MBS login in its `.env`.
 
 ## 1. Summary
 
@@ -178,12 +178,12 @@ then run from the open.
 
 | # | Work | Done when |
 |---|---|---|
-| 0 | Fix the live DNSE scaling bug (section 7). Independent of the migration | **done 2026-12-03**, not yet committed or deployed |
+| 0 | Fix the live DNSE scaling bug (section 7). Independent of the migration | **done 2026-12-03** (commit `5bed9c4`) |
 | 1 | `mbs/wire.go` with fixture tests, including empty book, header-only and 10-level cases | **done 2026-12-03**: tests pass on captured packets, truncated and corrupted input never panics |
 | 2 | **done 2026-12-03**. `mbs/stream.go` and `mbs/snapshot.go`, broker stub tests for reconnect and seeding. Guest account, paho and batched subscribe already verified live (3.4); this phase is the real client built the same way | forced drop recovers and reseeds in this repo's own tests |
 | 3 | **done 2026-12-03**. Wire into `main.go` behind `feed`, default `dnse`; add the no-trade rule (5.3) | both feeds start from the same binary; rule covered by a test |
-| 4 | Shadow run: a second instance on MBS with Zalo disabled and its own ports and logs | over full sessions, alert logs match DNSE or each difference is explained |
-| 5 | Switch default to `mbs`; keep `feed: dnse` as rollback | one week without feed-caused alert differences |
+| 4 | **done 2026-12-03/04**. Shadow run: a second instance on MBS with Zalo disabled and its own ports and logs | over full sessions, alert logs match DNSE or each difference is explained (section 10) |
+| 5 | **done 2026-12-04** (on the operator's decision, after 2 sessions instead of a week). `config.json` `feed: mbs`; `feed: dnse` is the rollback | the deployed bot is rebuilt and restarted with the MBS login in `.env` |
 
 ### 5.4 What was built (2026-12-03)
 
@@ -247,9 +247,11 @@ and restart to pick it up.
   confirmed in 3.4 to connect, subscribe and stream; it was not yet used to re-run the book
   comparison against DNSE. Worth one more pass before phase 2, but low risk: MQTT is
   account-agnostic once connected, so the wire format should not differ by login.
-- ATO / ATC level encoding. Capture 09:00-09:15 and 14:30-14:45.
-- Reconnect over a full day (3.4 covered one connect, one forced drop and one 40 s outage).
-- What the snapshot returns before the open and over lunch.
+- ~~ATO / ATC encoding~~: verified 2026-12-04 (section 10).
+- Reconnect over a full day. Neither shadow session had a drop, so only 3.4's forced drop and
+  40 s outage have been seen live.
+- ~~Snapshot before the open~~: at 08:29 it seeded 502 of 502 symbols with bounds and books.
+  Lunch break not checked.
 - Meaning of the LastTrade side code (not used by alerts).
 - StockQuoteTick fields 7-11 (high, low, open, average) are inferred; not needed.
 - Whether MBS permits this use of the S24 account and snapshot endpoint. Both are web-app
@@ -264,3 +266,43 @@ In `docs/mbs-captures/` (market data only, no credentials):
 | `stream_20261203_1041_watchlist.txt` | 150 s, 13 warrants and 13 underlyings; `ms\|PUB\|retain\|qos\|topic\|base64` |
 | `stream_20261203_1049_edge_cases.txt` | one each: 10-level stock, header-only ETF, empty warrant book |
 | `snapshot_20261203_1051_sample.grpcweb.bin` | raw snapshot response for `CACB2616`, `CVPB2619`, `CVIC2516`, `ACB` |
+
+## 10. Shadow runs (2026-12-03 and 2026-12-04)
+
+Two instances of the same binary ran from `D:\Documents\Zalo-bot-trial`, one per feed, with
+Zalo disabled. On 2026-12-03 they ran 13:00 to the close; on 2026-12-04 from 08:29 to the
+close. On 2026-12-04 a second MBS session (`tools/mbscapture`) recorded every raw last-trade
+frame, and every frame in 08:55-09:20 and 14:25-14:50, for an independent check.
+
+| 2026-12-04 | DNSE | MBS |
+|---|---|---|
+| Alerts | 2 | 2 (same fire/resolve, `SPREAD_HIGH` `CHDB2610` 09:17:33) |
+| CW trades | 10,689 | 10,675, all matching DNSE on price and qty |
+| CW trades only on this feed | 14 | 0 |
+| Trades logged 09:00-09:15 | 0 | 0 (11,274 indicative frames dropped) |
+| Trades 14:30-14:45 / closing match at 14:45 | 1 / 268 | 1 / 268 |
+| Disconnects, rebuilds | 0 | 0 |
+
+Findings:
+
+- **Auctions.** During ATO and ATC the last-trade topic carries the indicative match: price,
+  matchable volume as qty, and an unchanged cumulative volume (0 in ATO). On 2026-12-03, before
+  the fix, these logged as about 270 fake trades in 14:30-14:45. `mbs/stream.go` now drops a
+  last-trade frame inside an auction window (by exchange time) unless its cumulative volume
+  grows (commit `1ded280`). The book topic needs no special case: no ATO book was crossed.
+- **MBS drops some trades at the broker.** Each trade carries the running volume, so
+  `TotalVol > previous + Qty` shows a lost trade. The bot logs this as "Trade stream gap". On
+  2026-12-04 the bot's session and the capture session showed identical gaps (16 in
+  09:15-09:20), and no frame was rejected by the decoder. The loss is therefore upstream and
+  applies to every subscriber. Over the day: 433 gaps (415 on stocks, 18 on warrants), and 14 CW
+  trades (0.13%) absent against DNSE, 8 of them in the 13:00:01-03 reopen burst.
+- **Books are probably conflated the same way.** The 60 s re-seed corrected 94 books over the
+  day, mostly fast underlyings (SHB, SSB). It brings them back within a minute.
+- **Consequence.** Book state, last price and alerts match DNSE. The tick log
+  (`board_iv_ticks.csv`) and anything that counts trades can miss a trade in busy moments.
+  Cumulative volume stays correct.
+
+Archived logs: `D:\Documents\Zalo-bot-trial\archive-2026-12-03\` and
+`D:\Documents\Zalo-bot-trial\{dnse,mbs}\logs` (2026-12-04), raw capture
+`D:\Documents\Zalo-bot-trial\capture\mbs_20261204.tsv`. Re-analyse it with
+`go run ./tools/mbscapture/analyze -in <file> [-from HH:MM -to HH:MM] [-symbol S]`.
